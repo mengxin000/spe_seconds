@@ -1,0 +1,48 @@
+# SPE Seconds
+
+独立的 Binance / Hyperliquid 秒级价差采集和历史回放工具。无需账户密钥，不下单，无分钟研究工程依赖。需 Python 3.11+ 和 uv。所有命令在仓库根目录运行。
+
+## Linux 服务器
+
+```bash
+git clone <你的仓库地址> spe-seconds
+cd spe-seconds
+uv sync --locked
+uv run --locked pytest -q
+screen -dmS spe-seconds uv run --locked --no-sync python -u -m spe_seconds collect
+uv run --locked --no-sync python -m spe_seconds status
+```
+
+`screen -r spe-seconds` 连接，Ctrl+A 再按 D 分离。断开 SSH 不影响采集。服务器重启后需要重新启动。建议保持系统时钟同步。若身份核验失败，先在前台执行 collect 查看错误。更新代码前先执行 stop，确认进程退出，再 git pull 和 uv sync。
+
+## 操作
+
+```bash
+uv run --locked python -m spe_seconds collect
+uv run --locked python -m spe_seconds status
+uv run --locked python -m spe_seconds params
+uv run --locked python -m spe_seconds compare
+uv run --locked python -m spe_seconds stop
+```
+
+第一条为前台常驻采集，已启动 screen 时无需重复执行。支持 Windows PowerShell。可用 `collect --seconds 60 --data demo` 做有时限的测试，测试目录不要上传。可用 `--data /srv/spe/data` 指定持久目录，所有命令应使用相同目录。compare 可用 `--results` 指定结果目录。Git 默认忽略 data、logs、results、Parquet、虚拟环境和本地环境变量文件。服务器不会自动获得其他机器的行情数据。
+
+## 采样
+
+| 资产 | Binance 永续 A | Hyperliquid B | B 单边费率 |
+|---|---|---|---|
+| XAU | XAUUSDT | @182 XAUT0/USDC 现货 | 7 bps |
+| UNITREE | UNITREEUSDT | xyz:UNITREE 永续 | 0 |
+| KORU | KORUUSDT | xyz:KORU 永续 | 0 |
+
+启动时按官方标识核验，按名称和 token ID 关联。Binance bookTicker 和 Hyperliquid bbo / l2Book 使用本地最新已收到的盘口。报价币按 1:1，黄金代币溢价保留在价差中。每秒记录本地 UTC 采样时间、双腿交易所及接收时间、盘口价格数量、Mid、有效性。交易所时间超前超过 1 秒、行情陈旧或单腿缺失时，价差留空。默认陈旧阈值 5000 ms，可用 collect --max-age-ms 调整。每约 10 秒原子更新 data/资产/YYYY-MM-DD/HH.parquet，正常退出刷新尾批。强制终止可能丢失尚未写入的尾批。重启不伪造断流数据。
+
+筛选器原值 spread = 1000 × (1 − B_mid / A_mid)，单位为千分点。spread_bps = 10 × spread。P95 卖 A 买 B，P5 买 A 卖 B。params 显示最后已落盘整点之前的历史阈值。报价过期和缺失秒不参与分位数或成交，不压缩真实时间。
+
+## 回测
+
+每个 UTC 整点以 [整点 − 窗口, 整点) 有效秒计算 P5/P95，下一小时固定。三个窗口为 3、8、24 小时，共同从具有 24 小时历史的第一个整点开始，只对已结束小时回放。每个标的独立比较，原始策略与费用过滤策略分别排名。过滤组在开平距离不超过往返费率时只减仓。上下轨相同不交易。已有仓位跨小时保留，不使用未来价格。
+
+初始每腿 10,000 U，双腿总权益 20,000 U。每秒至多一批，按 100 / max(A_mid,B_mid) 确定相同数量，任一腿新增后名义金额不得超过 10,000 U，价格变化造成超限不强平。双永续允许穿零反向。黄金初始 5,000 U 现货加等数量永续空仓，假设已建仓不收初始化费用，现货不能卖空。以有效秒 Mid 变化按持仓数量累计权益，包含未平仓损益。单边 Binance Maker 1 bps，Hyper Taker 见上表。无资金费、杠杆、排队、滑点、延迟或深度模拟，不能据此确认实际成交。
+
+results/hourly.csv 保存逐小时参数、历史覆盖率、有效秒数和累计账本。summary.csv 按净收益排名，static 为初始底仓不动收益，incremental 为相对增量。整小时无有效行情时中断该标的已开始的比较。部分缺秒仍会产生探索性结果，先检查覆盖率，尤其是流动性弱的 XAU。数据未够时不会生成虚构排名。

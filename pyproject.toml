@@ -1,0 +1,11 @@
+[project]
+name = "spe-seconds"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.2,<3","pandas>=2.2,<3","pyarrow>=20,<25","requests>=2.32,<3","websocket-client>=1.8,<2"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

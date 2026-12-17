@@ -115,15 +115,15 @@ def flush(root,rows):
         return
     stamp=datetime.fromtimestamp(rows[0]["ts_ms"]/1000,UTC)
     path=root/rows[0]["asset"]/stamp.strftime("%Y-%m-%d")/stamp.strftime("%H.parquet")
-    frame=pd.DataFrame(rows).astype({k:"float64" for k in ("a_mid","b_mid","spread","spread_bps")})
-    if path.exists():
-        frame=pd.concat([pd.read_parquet(path),frame],ignore_index=True)
-    frame=frame.drop_duplicates("ts_ms",keep="last").sort_values("ts_ms")
+    frame=pd.DataFrame(rows)
     for k in frame:
         if k.endswith("_ms"):
             frame[k]=frame[k].astype("Int64")
         elif k not in ("asset","binance","hyper","valid"):
             frame[k]=frame[k].astype(float)
+    if path.exists():
+        frame=pd.concat([pd.read_parquet(path),frame],ignore_index=True)
+    frame=frame.drop_duplicates("ts_ms",keep="last").sort_values("ts_ms")
     with atomic_path(path) as tmp:
         frame.to_parquet(tmp,index=False,compression="zstd")
     rows.clear()
@@ -168,4 +168,5 @@ def collect(root,max_age=5000,seconds=None):
             stop.set()
             for batch in pending.values():
                 flush(root,batch)
+            state["routes"]={k:dict(connected=False) for k in URLS}
             write_json(root/"status.json",dict(state,running=False))

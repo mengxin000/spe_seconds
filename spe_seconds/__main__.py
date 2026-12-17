@@ -8,4 +8,7 @@ parser.add_argument("--data",type=Path,default=Path("data"))
 parser.add_argument("--results",type=Path,default=Path("results"))
 parser.add_argument("--seconds",type=int)
 parser.add_argument("--max-age-ms",type=int,default=5000)
-raise SystemExit(main(parser.parse_args()))
+try:
+    raise SystemExit(main(parser.parse_args()))
+except (ValueError,RuntimeError,OSError) as error:
+    parser.exit(1,str(error)+"\n")

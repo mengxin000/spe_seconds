@@ -83,7 +83,36 @@ def test_no_lookahead_and_shared_start():
     before=bands(df,24*H,3)
     df.loc[24*H:,"spread"]=20
     assert bands(df,24*H,3)==before
-    assert not compare(df,"UNITREE",24*H)
+    assert not compare(df,"UNITREE",4*H-1)
+    assert len(compare(df,"UNITREE",4*H))==2
+    pair=compare(df,"UNITREE",24*H)
+    assert len(pair)==16*4 and {r["window"] for r in pair}=={3,8}
     rows=compare(df,"UNITREE",25*H)
     assert len(rows)==6 and all(r["valid_seconds"]==3600 for r in rows)
     assert all(r["p95"]<1 for r in rows)
+    assert compare(df,"UNITREE",25*H,8)[:len(pair)]==pair
+
+
+def test_server_partial_hour_and_gap():
+    t=np.arange(38*60+1,16*H+40*60+20)
+    df=pd.DataFrame(dict(a_mid=100.,b_mid=99.,spread=np.zeros(len(t)),valid=True),index=t)
+    rows=compare(df,"XAU",17*H)
+    assert len(rows)==7*4
+    assert {r["window"] for r in rows}=={3,8}
+    assert rows[0]["start_utc"]=="1970-01-01T09:00:00+00:00"
+    assert rows[-1]["end_utc"]=="1970-01-01T16:00:00+00:00"
+    df.loc[10*H:11*H-1,"valid"]=False
+    rows=compare(df,"XAU",17*H)
+    assert len(rows)==4 and all(r["window"]==3 for r in rows)
+
+
+def test_auto_report_and_preserved_pair(tmp_path,monkeypatch):
+    from spe_seconds import replay
+    t=np.arange(25*H)
+    df=pd.DataFrame(dict(a_mid=100.,b_mid=99.,spread=np.zeros(len(t)),valid=True))
+    monkeypatch.setattr(replay,"load",lambda root,asset:df if asset=="XAU" else None)
+    for w,n,hours in [(8,4,17),(24,6,1)]:
+        replay.run(tmp_path,tmp_path,"compare",w)
+        summary=pd.read_csv(tmp_path/"summary.csv")
+        assert len(summary)==n and (summary.hours==hours).all()
+        assert (summary.coverage==1).all() and (summary["rank"]==1).all()

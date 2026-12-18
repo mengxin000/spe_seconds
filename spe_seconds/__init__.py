@@ -6,6 +6,8 @@ from .state import read_json
 
 def main(args):
     root=args.data
+    if args.watch and args.action!="compare":
+        raise ValueError("--watch 只用于 compare")
     if args.action=="collect":
         from .collector import collect
         if args.seconds is not None and args.seconds<=0:
@@ -24,5 +26,13 @@ def main(args):
             print(k,row["spread"],"‰",row["spread_bps"],"bps")
     else:
         from .replay import run
-        run(root,args.results,args.action)
+        dest=args.results if args.max_window==24 else args.results/f"max-{args.max_window}h"
+        while True:
+            now=time.time()
+            run(root,dest,args.action,args.max_window)
+            if not args.watch:
+                break
+            # Let the collector publish the final batch of the previous hour.
+            next_run=((now-30)//3600+1)*3600+30
+            time.sleep(max(1,next_run-time.time()))
     return 0

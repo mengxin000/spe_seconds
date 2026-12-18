@@ -86,29 +86,43 @@ class Account:
                     batches=self.count,blocked=self.blocked,held_valid_seconds=self.held,final_qty=self.q)
 
 
-def compare(df,asset,end):
-    first=((df.index[0]+H-1)//H+24)*H
-    accounts={(w,f):Account(asset,f) for w in WINDOWS for f in (False,True)}
+def compare(df,asset,end,max_window=24):
+    """Use the latest uninterrupted hourly block and a shared account start."""
+    if df.empty:
+        return []
+    end=min(int(end),int(df.index[-1])+1)//H*H
+    first=((int(df.index[0])+H-1)//H)*H
+    observed=set(df.index[(df.index<end)&df.valid]//H)
+    for hour in range(end-H,first-H,-H):
+        if hour//H not in observed:
+            first=hour+H
+            break
+    windows=tuple(w for w in WINDOWS if w<=max_window and first+(w+1)*H<=end)
+    if not windows:
+        return []
+    start=first+max(windows)*H
+    accounts={(w,f):Account(asset,f) for w in windows for f in (False,True)}
     rows=[]
-    for hour in range(first,end-H+1,H):
-        levels={w:bands(df,hour,w) for w in WINDOWS}
+    for hour in range(start,end,H):
+        levels={w:bands(df,hour,w) for w in windows}
         part=df.iloc[df.index.searchsorted(hour):df.index.searchsorted(hour+H)]
         prices=part.loc[part.valid,["a_mid","b_mid","spread"]].dropna().to_numpy(float)
         if not len(prices) or not all(levels.values()):
-            if rows:
-                raise ValueError(f"{asset} 出现整小时断流，停止排名")
-            continue
+            raise ValueError(f"{asset} 无法形成共同回测区间")
         for (w,f),book in accounts.items():
             lo,hi,coverage=levels[w]
             for a,b,s in prices:
                 book.step(a,b,s,lo,hi)
             rows.append(dict(asset=asset,hour_utc=datetime.fromtimestamp(hour,UTC).isoformat(),
+                             start_utc=datetime.fromtimestamp(start,UTC).isoformat(),
+                             end_utc=datetime.fromtimestamp(hour+H,UTC).isoformat(),
+                             hours=(hour+H-start)//H,group="+".join(map(str,windows)),
                              window=w,filter_cost=f,p5=lo,p95=hi,history_coverage=coverage,
                              valid_seconds=len(prices),**book.result()))
     return rows
 
 
-def run(root,results,action):
+def run(root,results,action,max_window=24):
     rows=[]
     for asset in PAIRS:
         df=load(root,asset)
@@ -123,18 +137,29 @@ def run(root,results,action):
                 print(w,"h",f"P5 {b[0]:+.5f}  P95 {b[1]:+.5f} ‰  覆盖 {b[2]:.1%}" if b else "等待完整形成期")
         else:
             try:
-                data=compare(df,asset,end)
+                data=compare(df,asset,end,max_window)
             except ValueError as exc:
                 print(exc)
                 continue
             if not data:
-                print("等待共同 24h 历史和首个完整回测小时")
+                print("等待连续 3h 形成期和首个完整回测小时")
+            else:
+                last=data[-1]
+                print(f"{asset}  窗口 {last['group']}h  共同回测 {last['hours']}h  {last['start_utc']} → {last['end_utc']}")
             rows.extend(data)
     if rows:
         frame=pd.DataFrame(rows)
-        final=frame.groupby(["asset","filter_cost","window"]).tail(1).copy()
-        final["rank"]=final.groupby(["asset","filter_cost"]).net.rank(method="min",ascending=False)
+        keys=["asset","filter_cost","window"]
+        final=frame.groupby(keys).tail(1).copy()
+        final["coverage"]=frame.groupby(keys).valid_seconds.transform("mean").loc[final.index]/H
+        groups=final.groupby(["asset","filter_cost"]).net
+        final["rank"]=groups.rank(method="min",ascending=False).where(groups.transform("size")>1)
+        final=final.sort_values(["asset","filter_cost","rank","window"])
         for name,table in [("hourly",frame),("summary",final)]:
             with atomic_path(results/(name+".csv")) as p:
                 table.to_csv(p,index=False,encoding="utf-8-sig")
-        print(final[["asset","filter_cost","window","net","fees","drawdown","batches","rank"]].to_string(index=False))
+        display=final[["asset","filter_cost","window","net","fees","drawdown","batches","coverage","rank"]].copy()
+        display["filter_cost"]=display.filter_cost.map({True:"费用过滤",False:"原始"})
+        display.columns=["标的","策略","窗口h","净收益U","手续费U","最大回撤U","批次","覆盖率","排名"]
+        with pd.option_context("display.unicode.east_asian_width",True):
+            print(display.to_string(index=False,na_rep="—",formatters={"覆盖率":"{:.2%}".format}))

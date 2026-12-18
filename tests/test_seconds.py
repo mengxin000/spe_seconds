@@ -7,11 +7,14 @@ from spe_seconds.replay import Account,bands,compare,H
 
 def test_sign_units_age(tmp_path):
     quotes={("a","XAU"):(1000,999,99.,101.,1.,1.),("b","XAU"):(999,990,98.,100.,1.,1.)}
-    ok=snapshot("XAU",1001,quotes,5000)
+    status={side:dict(connected=True) for side in "ab"}
+    ok=snapshot("XAU",1001,quotes,status)
     assert ok["spread"]==pytest.approx(10)
     assert ok["spread_bps"]==pytest.approx(100)
-    assert not snapshot("XAU",7000,quotes,5000)["valid"]
-    assert not snapshot("XAU",998,quotes,5000)["valid"]
+    assert snapshot("XAU",70000,quotes,status)["valid"]
+    assert not snapshot("XAU",998,quotes,status)["valid"]
+    assert not snapshot("XAU",70000,quotes,{"a":status["a"]})["valid"]
+    assert not snapshot("XAU",70000,{},status)["valid"]
     flush(tmp_path,[ok])
     flush(tmp_path,[ok])
     assert len(pd.read_parquet(tmp_path/"XAU/1970-01-01/00.parquet"))==1
@@ -28,6 +31,27 @@ def test_perp_sign_reverse_and_cost():
     for i in range(110):
         book.step(99.,100.,-10.,-10.,10.)
     assert book.q==-100 and book.blocked==11
+
+
+def test_legacy_reprice_only_uses_same_second_book(tmp_path):
+    from spe_seconds.reprice import recalc
+    from spe_seconds.replay import load
+    quotes={("a","XAU"):(1000,999,99.,101.,1.,1.),("b","XAU"):(999,990,98.,100.,1.,1.)}
+    status={s:dict(connected=True) for s in "ab"}
+    tick=snapshot("XAU",9000,quotes,status)
+    old={k:v for k,v in tick.items() if k not in ("policy","a_online","b_online")}
+    old.update(valid=False,spread=None,spread_bps=None,a_mid=None,b_mid=None)
+    gap=dict(old,ts_ms=10000,a_receive_ms=None,a_bid=None)
+    offline=dict(tick,ts_ms=11000,b_online=False,valid=False,spread=None)
+    df=pd.DataFrame([old,gap,offline,dict(old,ts_ms=12000,b_bid=150.)])
+    fixed=recalc(df)
+    assert fixed.valid.tolist()==[True,False,False,False]
+    assert fixed.spread.iloc[0]==pytest.approx(10)
+    assert fixed.spread.iloc[1:].isna().all()
+    assert not df.valid.any()
+    flush(tmp_path,[old,gap])
+    flush(tmp_path,[offline])
+    assert load(tmp_path,"XAU").valid.tolist()==[True,False,False]
 
 
 def test_gold_inventory_and_static():

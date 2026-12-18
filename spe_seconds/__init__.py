@@ -8,9 +8,12 @@ def main(args):
     root=args.data
     if args.action=="collect":
         from .collector import collect
-        if args.max_age_ms<=0 or (args.seconds is not None and args.seconds<=0):
+        if args.seconds is not None and args.seconds<=0:
             raise ValueError("采样参数必须为正")
-        collect(root,args.max_age_ms,args.seconds)
+        collect(root,args.seconds)
+    elif args.action=="reprice":
+        from .reprice import report
+        report(root,args.results)
     elif args.action=="stop":
         root.mkdir(exist_ok=True,parents=True)
         (root/"stop").touch()

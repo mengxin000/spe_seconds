@@ -35,9 +35,9 @@ uv run --locked python -m spe_seconds stop
 | UNITREE | UNITREEUSDT | xyz:UNITREE 永续 | 0 |
 | KORU | KORUUSDT | xyz:KORU 永续 | 0 |
 
-启动时按官方标识核验，按名称和 token ID 关联。Binance bookTicker 和 Hyperliquid bbo / l2Book 使用本地最新已收到的盘口。报价币按 1:1，黄金代币溢价保留在价差中。每秒记录本地 UTC 采样时间、双腿交易所及接收时间、盘口价格数量、Mid、有效性。交易所时间超前超过 1 秒、行情陈旧或单腿缺失时，价差留空。默认陈旧阈值 5000 ms，可用 collect --max-age-ms 调整。每约 10 秒原子更新 data/资产/YYYY-MM-DD/HH.parquet，正常退出刷新尾批。强制终止可能丢失尚未写入的尾批。重启不伪造断流数据。
+启动时按官方标识核验，按名称和 token ID 关联。Binance bookTicker 和 Hyperliquid bbo / l2Book 使用本地最新已收到的盘口。报价币按 1:1，黄金代币溢价保留在价差中。每秒记录本地 UTC 采样时间、双腿交易所及接收时间、盘口价格数量、Mid、有效性。连接正常时保留本次会话的最新有效盘口，age_ms 只作诊断。每 10 秒主动 Ping，Pong 超时、连接断开或订阅报错时清空该腿，重连后等待各自首条盘口。交易所时间超前超过 1 秒、异常盘口或单腿缺失时价差留空。心跳只证明连接可用，不能排除个别订阅静默失效。每约 10 秒原子更新 data/资产/YYYY-MM-DD/HH.parquet，正常退出刷新尾批。强制终止可能丢失尚未写入的尾批。重启不伪造断流数据。
 
-筛选器原值 spread = 1000 × (1 − B_mid / A_mid)，单位为千分点。spread_bps = 10 × spread。P95 卖 A 买 B，P5 买 A 卖 B。params 显示最后已落盘整点之前的历史阈值。报价过期和缺失秒不参与分位数或成交，不压缩真实时间。
+筛选器原值 spread = 1000 × (1 − B_mid / A_mid)，单位为千分点。spread_bps = 10 × spread。P95 卖 A 买 B，P5 买 A 卖 B。params 显示最后已落盘整点之前的历史阈值。报价无效和缺失秒不参与分位数或成交，不压缩真实时间。形成期内任一整小时无有效数据时暂不出参数。
 
 ## 回测
 
@@ -46,3 +46,7 @@ uv run --locked python -m spe_seconds stop
 初始每腿 10,000 U，双腿总权益 20,000 U。每秒至多一批，按 100 / max(A_mid,B_mid) 确定相同数量，任一腿新增后名义金额不得超过 10,000 U，价格变化造成超限不强平。双永续允许穿零反向。黄金初始 5,000 U 现货加等数量永续空仓，假设已建仓不收初始化费用，现货不能卖空。以有效秒 Mid 变化按持仓数量累计权益，包含未平仓损益。单边 Binance Maker 1 bps，Hyper Taker 见上表。无资金费、杠杆、排队、滑点、延迟或深度模拟，不能据此确认实际成交。
 
 results/hourly.csv 保存逐小时参数、历史覆盖率、有效秒数和累计账本。summary.csv 按净收益排名，static 为初始底仓不动收益，incremental 为相对增量。整小时无有效行情时中断该标的已开始的比较。部分缺秒仍会产生探索性结果，先检查覆盖率，尤其是流动性弱的 XAU。数据未够时不会生成虚构排名。
+
+## 旧版数据重算
+
+停止旧进程后使用新版本启动，删除旧命令中的 --max-age-ms。运行 `uv run --locked python -m spe_seconds reprice`，生成 results/coverage.csv 和 results/recomputed 下的旧版重算副本，不覆盖原始文件。params 和 compare 读取旧版数据时自动采用同一规则。旧采集器在已知断线时清空报价，但没有逐秒心跳，legacy_inferred 表示按该秒保留的双腿盘口推断，无法验证历史订阅。覆盖率以实际记录秒数为分母，missing_seconds 为首尾间无记录的秒数。P5、P95 使用千分值，宽度以 bps 表示。

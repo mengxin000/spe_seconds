@@ -56,8 +56,10 @@ def decode(side,msg):
                 return HL[r["coin"]],int(r["time"]),0.,0.,0.,0.
             b,a=bids[0],asks[0]
             return HL[r["coin"]],int(r["time"]),float(b["px"]),float(a["px"]),float(b["sz"]),float(a["sz"])
-    if msg.get("channel")=="error" or "error" in msg:
+    if msg.get("channel")=="error" or "error" in msg or ("code" in msg and "msg" in msg):
         raise ValueError(str(msg)[:300])
+    if msg.get("channel")=="subscriptionResponse" and msg["data"].get("method")=="unsubscribe":
+        raise ConnectionError("subscription ended")
 
 
 def stream(side,book,status,lock,stop):
@@ -70,10 +72,32 @@ def stream(side,book,status,lock,stop):
                 for coin in HL:
                     for kind in ("bbo","l2Book"):
                         ws.send(json.dumps(dict(method="subscribe",subscription=dict(type=kind,coin=coin))))
+            ws.settimeout(2)
             with lock:
                 status[side]=dict(connected=True)
+            next_ping=time.monotonic()
+            pending=None
             while not stop.is_set():
-                msg=json.loads(ws.recv())
+                now=time.monotonic()
+                if pending and now-next_ping>=0:
+                    raise TimeoutError("WebSocket pong timeout")
+                if now>=next_ping:
+                    pending=str(time.monotonic_ns()).encode()
+                    ws.ping(pending)
+                    next_ping=now+10
+                try:
+                    opcode,payload=ws.recv_data(control_frame=True)
+                except websocket.WebSocketTimeoutException:
+                    continue
+                if opcode==websocket.ABNF.OPCODE_PONG:
+                    if payload==pending:
+                        pending=None
+                    continue
+                if opcode==websocket.ABNF.OPCODE_PING:
+                    continue
+                if opcode==websocket.ABNF.OPCODE_CLOSE:
+                    raise ConnectionError("WebSocket closed")
+                msg=json.loads(payload)
                 tick=decode(side,msg)
                 if tick:
                     symbol,*quote=tick
@@ -95,12 +119,14 @@ def stream(side,book,status,lock,stop):
         delay=min(30,delay*2)
 
 
-def snapshot(asset,ts,book,max_age):
-    row=dict(ts_ms=ts,asset=asset,binance=asset+"USDT",hyper=PAIRS[asset],valid=True)
+def snapshot(asset,ts,book,status):
+    row=dict(ts_ms=ts,asset=asset,binance=asset+"USDT",hyper=PAIRS[asset],valid=True,policy="session")
     for side in "ab":
         recv,event,bid,ask,bq,aq=book.get((side,asset),(None,)*6)
         age=ts-recv if recv is not None else None
-        ok=(age is not None and 0<=age<=max_age and -1000<=ts-event<=max_age and
+        online=status.get(side,{}).get("connected",False)
+        row[side+"_online"]=online
+        ok=(online and age is not None and age>=0 and event>0 and event<=ts+1000 and
             all(math.isfinite(v) and v>0 for v in (bid,ask,bq,aq)) and bid<=ask)
         row.update({side+"_"+key:v for key,v in dict(receive_ms=recv,event_ms=event,age_ms=age,
                    bid=bid,ask=ask,bid_qty=bq,ask_qty=aq,mid=(bid+ask)/2 if ok else None).items()})
@@ -119,7 +145,7 @@ def flush(root,rows):
     for k in frame:
         if k.endswith("_ms"):
             frame[k]=frame[k].astype("Int64")
-        elif k not in ("asset","binance","hyper","valid"):
+        elif k not in ("asset","binance","hyper","valid","policy","a_online","b_online"):
             frame[k]=frame[k].astype(float)
     if path.exists():
         frame=pd.concat([pd.read_parquet(path),frame],ignore_index=True)
@@ -129,7 +155,7 @@ def flush(root,rows):
     rows.clear()
 
 
-def collect(root,max_age=5000,seconds=None):
+def collect(root,seconds=None):
     root=Path(root)
     with worker_lock(root/"_collector") as owned:
         if not owned:
@@ -145,14 +171,14 @@ def collect(root,max_age=5000,seconds=None):
             threading.Thread(target=stream,args=(side,book,status,lock,stop),daemon=True).start()
         start=time.monotonic()
         last=0
-        state=dict(pid=os.getpid(),max_age_ms=max_age,started=datetime.now(UTC).isoformat())
+        state=dict(pid=os.getpid(),policy="session",started=datetime.now(UTC).isoformat())
         try:
             while not flag.exists() and (seconds is None or time.monotonic()-start<seconds):
                 due=max(last+1000,(time.time_ns()//1000000000+1)*1000)
                 time.sleep(max(0,due/1000-time.time()))
                 with lock:
                     ts=time.time_ns()//1000000
-                    rows={k:snapshot(k,ts,book,max_age) for k in PAIRS}
+                    rows={k:snapshot(k,ts,book,status) for k in PAIRS}
                     state.update(routes=status.copy(),ts_ms=ts,latest=rows)
                 last=ts//1000*1000
                 for k,batch in pending.items():

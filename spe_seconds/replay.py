@@ -4,6 +4,7 @@ from datetime import datetime, UTC
 import numpy as np
 import pandas as pd
 from .collector import PAIRS
+from .reprice import recalc
 from .state import atomic_path
 
 H=3600
@@ -16,7 +17,12 @@ def load(root,asset):
     files=sorted((root/asset).glob("*/*.parquet"))
     if not files:
         return None
-    df=pd.concat([pd.read_parquet(p,columns=["ts_ms","a_mid","b_mid","spread","valid"]) for p in files])
+    def read(p):
+        part=pd.read_parquet(p)
+        if "policy" not in part or part.policy.isna().any():
+            part=recalc(part)
+        return part[["ts_ms","a_mid","b_mid","spread","valid"]]
+    df=pd.concat([read(p) for p in files])
     df=df.sort_values("ts_ms")
     df.index=(df.ts_ms//1000).astype("int64")
     return df[~df.index.duplicated(keep="last")]
@@ -27,6 +33,8 @@ def bands(df,end,hours):
     if start<df.index[0]:
         return None
     block=df.iloc[df.index.searchsorted(start):df.index.searchsorted(end)]
+    if len(np.unique(block.index[block.valid]//H))<hours:
+        return None
     values=block.spread.where(block.valid).dropna()
     if values.empty:
         return None

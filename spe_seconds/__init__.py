@@ -13,6 +13,9 @@ def main(args):
         if args.seconds is not None and args.seconds<=0:
             raise ValueError("采样参数必须为正")
         collect(root,args.seconds)
+    elif args.action=="quantiles":
+        from .quantiles import run as replay_quantiles
+        replay_quantiles(root,args.results)
     elif args.action=="reprice":
         from .reprice import report
         report(root,args.results)

@@ -3,7 +3,7 @@ from pathlib import Path
 from . import main
 
 parser=argparse.ArgumentParser(prog="spe_seconds")
-parser.add_argument("action",choices=["collect","params","compare","status","stop","reprice"])
+parser.add_argument("action",choices=["collect","params","compare","quantiles","status","stop","reprice"])
 parser.add_argument("--data",type=Path,default=Path("data"))
 parser.add_argument("--results",type=Path,default=Path("results"))
 parser.add_argument("--seconds",type=int)

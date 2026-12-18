@@ -6,16 +6,16 @@ from .state import read_json
 
 def main(args):
     root=args.data
-    if args.watch and args.action!="compare":
-        raise ValueError("--watch 只用于 compare")
+    if args.watch and args.action not in ("compare","quantiles"):
+        raise ValueError("--watch 只用于 compare 或 quantiles")
     if args.action=="collect":
         from .collector import collect
         if args.seconds is not None and args.seconds<=0:
             raise ValueError("采样参数必须为正")
         collect(root,args.seconds)
     elif args.action=="quantiles":
-        from .quantiles import run as replay_quantiles
-        replay_quantiles(root,args.results)
+        from . import quantiles
+        (quantiles.watch if args.watch else quantiles.run)(root,args.results)
     elif args.action=="reprice":
         from .reprice import report
         report(root,args.results)

@@ -26,7 +26,7 @@ def main(args):
             print(k,row["spread"],"‰",row["spread_bps"],"bps")
     else:
         from .replay import run
-        dest=args.results if args.max_window==24 else args.results/f"max-{args.max_window}h"
+        dest=args.results if args.max_window==72 else args.results/f"max-{args.max_window}h"
         while True:
             now=time.time()
             run(root,dest,args.action,args.max_window)

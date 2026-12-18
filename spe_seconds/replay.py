@@ -1,4 +1,4 @@
-"""Hourly walk-forward mid-price proxy, one matched batch per valid second."""
+"""Hourly walk-forward Maker/Taker and Mid proxies, one matched batch per valid second."""
 import time
 from datetime import datetime, UTC
 import numpy as np
@@ -8,7 +8,8 @@ from .reprice import recalc
 from .state import atomic_path
 
 H=3600
-WINDOWS=(3,8,24)
+WINDOWS=(3,8,24,72)
+BBO=["a_bid","a_ask","b_bid","b_ask"]
 CAP=10000.
 CLIP=100.
 
@@ -21,7 +22,7 @@ def load(root,asset):
         part=pd.read_parquet(p)
         if "policy" not in part or part.policy.isna().any():
             part=recalc(part)
-        return part[["ts_ms","a_mid","b_mid","spread","valid"]]
+        return part[["ts_ms","a_mid","b_mid","spread","valid",*BBO]]
     df=pd.concat([read(p) for p in files])
     df=df.sort_values("ts_ms")
     df.index=(df.ts_ms//1000).astype("int64")
@@ -43,15 +44,16 @@ def bands(df,end,hours):
 
 
 class Account:
-    def __init__(self,asset,filtered):
+    def __init__(self,asset,model='A'):
+        self.model=model
+        self.pending=None
         self.gold=asset=="XAU"
-        self.filtered=filtered
         self.fee_b=.0007 if self.gold else 0.
         self.q=self.initial=None
         self.gross=self.fees=self.peak=self.dd=self.static=0.
         self.count=self.blocked=self.held=0
 
-    def step(self,a,b,s,lo,hi):
+    def step(self,a,b,s,lo,hi,ts=None,ab=None,aa=None,bb=None,ba=None):
         # q > 0 means short Binance, long Hyper. Identical underlying quantities.
         if self.q is None:
             self.q=self.initial=CAP*.5/b if self.gold else 0.
@@ -60,24 +62,48 @@ class Account:
         self.last=b-a
         self.static=self.initial*(self.last-self.start)
         sign=0 if hi<=lo else 1 if s>=hi else -1 if s<=lo else 0
-        if sign:
-            price=max(a,b)
-            units=CLIP/price
-            if self.filtered and (hi-lo)*10<=2*(1e-4+self.fee_b)*1e4:
-                units=min(units,max(0.,-sign*self.q))
-            if self.gold and sign<0:
-                units=min(units,self.q)
-            if self.q*sign>=0 and (abs(self.q)+units)*price>CAP+1e-8:
-                units=0.
-                self.blocked+=1
-            if units>1e-12:
-                self.q+=sign*units
-                self.fees+=units*(a*.0001+b*self.fee_b)
-                self.count+=1
+        if self.model=="B":
+            if self.pending:
+                prev,direction,limit,qty=self.pending
+                self.pending=None
+                if ts==prev+1:
+                    # A resting order can be hit before we can cancel at this snapshot.
+                    if (ab>=limit if direction>0 else aa<=limit):
+                        self.fill(direction,qty,limit,ba if direction>0 else bb,a,b)
+                        sign=0
+                    elif sign==direction:
+                        self.pending=(ts,direction,limit,qty)
+                        sign=0
+            if sign:
+                limit=aa if sign>0 else ab
+                qty=self.size(sign,limit,ba if sign>0 else bb)
+                if qty:
+                    self.pending=(ts,sign,limit,qty)
+        elif sign:
+            self.fill(sign,self.size(sign,a,b),a,b,a,b)
         self.held+=int(abs(self.q)>1e-10)
         net=self.gross-self.fees
         self.peak=max(self.peak,net)
         self.dd=max(self.dd,self.peak-net)
+
+    def size(self,sign,a,b):
+        price=max(a,b)
+        qty=CLIP/price
+        if self.gold and sign<0:
+            qty=min(qty,self.q)
+        if self.q*sign>=0 and (abs(self.q)+qty)*price>CAP+1e-8:
+            self.blocked+=1
+            return 0.
+        return qty if qty>1e-12 else 0.
+
+    def fill(self,sign,qty,fill_a,fill_b,mid_a,mid_b):
+        if not qty:
+            return
+        # Mark the newly filled position to the same mids used for existing inventory.
+        self.gross+=sign*qty*((mid_b-mid_a)-(fill_b-fill_a))
+        self.q+=sign*qty
+        self.fees+=qty*(fill_a*.0001+fill_b*self.fee_b)
+        self.count+=1
 
     def result(self):
         net=self.gross-self.fees
@@ -86,7 +112,7 @@ class Account:
                     batches=self.count,blocked=self.blocked,held_valid_seconds=self.held,final_qty=self.q)
 
 
-def compare(df,asset,end,max_window=24):
+def compare(df,asset,end,max_window=72):
     """Use the latest uninterrupted hourly block and a shared account start."""
     if df.empty:
         return []
@@ -101,28 +127,29 @@ def compare(df,asset,end,max_window=24):
     if not windows:
         return []
     start=first+max(windows)*H
-    accounts={(w,f):Account(asset,f) for w in windows for f in (False,True)}
+    accounts={(w,f):Account(asset,f) for w in windows for f in ("B","A")}
     rows=[]
     for hour in range(start,end,H):
         levels={w:bands(df,hour,w) for w in windows}
         part=df.iloc[df.index.searchsorted(hour):df.index.searchsorted(hour+H)]
-        prices=part.loc[part.valid,["a_mid","b_mid","spread"]].dropna().to_numpy(float)
+        quotes=part.loc[part.valid,["a_mid","b_mid","spread",*BBO]].dropna()
+        prices=list(quotes.itertuples(index=True,name=None))
         if not len(prices) or not all(levels.values()):
             raise ValueError(f"{asset} 无法形成共同回测区间")
         for (w,f),book in accounts.items():
             lo,hi,coverage=levels[w]
-            for a,b,s in prices:
-                book.step(a,b,s,lo,hi)
+            for ts,a,b,s,ab,aa,bb,ba in prices:
+                book.step(a,b,s,lo,hi,ts,ab,aa,bb,ba)
             rows.append(dict(asset=asset,hour_utc=datetime.fromtimestamp(hour,UTC).isoformat(),
                              start_utc=datetime.fromtimestamp(start,UTC).isoformat(),
                              end_utc=datetime.fromtimestamp(hour+H,UTC).isoformat(),
                              hours=(hour+H-start)//H,group="+".join(map(str,windows)),
-                             window=w,filter_cost=f,p5=lo,p95=hi,history_coverage=coverage,
+                             window=w,model=f,p5=lo,p95=hi,history_coverage=coverage,
                              valid_seconds=len(prices),**book.result()))
     return rows
 
 
-def run(root,results,action,max_window=24):
+def run(root,results,action,max_window=72):
     rows=[]
     for asset in PAIRS:
         df=load(root,asset)
@@ -149,17 +176,17 @@ def run(root,results,action,max_window=24):
             rows.extend(data)
     if rows:
         frame=pd.DataFrame(rows)
-        keys=["asset","filter_cost","window"]
+        keys=["asset","model","window"]
         final=frame.groupby(keys).tail(1).copy()
         final["coverage"]=frame.groupby(keys).valid_seconds.transform("mean").loc[final.index]/H
-        groups=final.groupby(["asset","filter_cost"]).net
-        final["rank"]=groups.rank(method="min",ascending=False).where(groups.transform("size")>1)
-        final=final.sort_values(["asset","filter_cost","rank","window"])
+        groups=final.net.where(final.batches>0).groupby([final.asset,final.model])
+        final["rank"]=groups.rank(method="min",ascending=False).where(groups.transform("count")>1)
+        final=final.sort_values(["asset","model","rank","window"],ascending=[True,False,True,True])
         for name,table in [("hourly",frame),("summary",final)]:
             with atomic_path(results/(name+".csv")) as p:
                 table.to_csv(p,index=False,encoding="utf-8-sig")
-        display=final[["asset","filter_cost","window","net","fees","drawdown","batches","coverage","rank"]].copy()
-        display["filter_cost"]=display.filter_cost.map({True:"费用过滤",False:"原始"})
+        display=final[["asset","model","window","net","fees","drawdown","batches","coverage","rank"]].copy()
+        display["model"]=display.model.map({"B":"B 挂单","A":"A 中间价"})
         display.columns=["标的","策略","窗口h","净收益U","手续费U","最大回撤U","批次","覆盖率","排名"]
         with pd.option_context("display.unicode.east_asian_width",True):
             print(display.to_string(index=False,na_rep="—",formatters={"覆盖率":"{:.2%}".format}))

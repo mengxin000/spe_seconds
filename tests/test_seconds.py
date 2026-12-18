@@ -21,7 +21,7 @@ def test_sign_units_age(tmp_path):
 
 
 def test_perp_sign_reverse_and_cost():
-    book=Account("KORU",False)
+    book=Account("KORU")
     book.step(100.,99.,10.,-10.,10.)
     assert book.q==1.
     book.step(99.,100.,-10.,-10.,10.)
@@ -55,7 +55,7 @@ def test_legacy_reprice_only_uses_same_second_book(tmp_path):
 
 
 def test_gold_inventory_and_static():
-    book=Account("XAU",False)
+    book=Account("XAU")
     book.step(100.,100.,0.,-1.,1.)
     assert book.q==50 and book.fees==0
     book.step(100.,101.,-10.,-1.,1.)
@@ -66,20 +66,34 @@ def test_gold_inventory_and_static():
     assert book.q==0
 
 
-def test_filter_and_mark_open_position():
-    book=Account("UNITREE",True)
-    book.step(100.,100.,.1,-.09,.09)
-    assert book.q==0
-    book.step(100.,99.,10.,-1.,1.)
-    book.step(100.,98.,20.,-1.,1.)
-    assert book.result()["net"]==pytest.approx(-1.02)
-    book.step(100.,100.,-.1,-.09,.09)
-    assert book.q==1
+def test_resting_limit_then_hyper_taker():
+    book=Account("UNITREE","B")
+    book.step(100.,98.,20.,-1.,1.,0,99.,101.,97.,99.)
+    book.step(100.,98.,20.,-1.,1.,1,99.,101.,97.,99.)
+    assert book.count==0
+    book.step(102.,103.,-10.,-1.,1.,2,101.,103.,102.,104.)
+    assert book.count==1 and book.q==pytest.approx(100/101)
+    assert book.gross==pytest.approx(-2*100/101)
+    assert book.fees==pytest.approx(.01)
+
+
+def test_buy_cancel_gap_and_bid_hedge():
+    book=Account("UNITREE","B")
+    def tick(t,s=0):
+        book.step(100.,101.,s,-1.,1.,t,99.,101.,100.,102.)
+    tick(0,-10)
+    tick(1)
+    assert book.pending is None
+    tick(2,-10)
+    book.step(98.,101.,-10.,-1.,1.,4,97.,99.,100.,102.)
+    assert book.count==0
+    book.step(96.,101.,-10.,-1.,1.,5,95.,97.,100.,102.)
+    assert book.q==-1 and book.gross==-2
 
 
 def test_no_lookahead_and_shared_start():
     t=np.arange(25*H)
-    df=pd.DataFrame(dict(a_mid=100.,b_mid=99.,spread=np.sin(t),valid=True))
+    df=pd.DataFrame(dict(a_bid=99.,a_ask=101.,b_bid=98.,b_ask=100.,a_mid=100.,b_mid=99.,spread=np.sin(t),valid=True))
     before=bands(df,24*H,3)
     df.loc[24*H:,"spread"]=20
     assert bands(df,24*H,3)==before
@@ -95,7 +109,7 @@ def test_no_lookahead_and_shared_start():
 
 def test_server_partial_hour_and_gap():
     t=np.arange(38*60+1,16*H+40*60+20)
-    df=pd.DataFrame(dict(a_mid=100.,b_mid=99.,spread=np.zeros(len(t)),valid=True),index=t)
+    df=pd.DataFrame(dict(a_bid=99.,a_ask=101.,b_bid=98.,b_ask=100.,a_mid=100.,b_mid=99.,spread=np.zeros(len(t)),valid=True),index=t)
     rows=compare(df,"XAU",17*H)
     assert len(rows)==7*4
     assert {r["window"] for r in rows}=={3,8}
@@ -109,10 +123,23 @@ def test_server_partial_hour_and_gap():
 def test_auto_report_and_preserved_pair(tmp_path,monkeypatch):
     from spe_seconds import replay
     t=np.arange(25*H)
-    df=pd.DataFrame(dict(a_mid=100.,b_mid=99.,spread=np.zeros(len(t)),valid=True))
+    df=pd.DataFrame(dict(a_bid=99.,a_ask=101.,b_bid=98.,b_ask=100.,a_mid=100.,b_mid=99.,spread=np.zeros(len(t)),valid=True))
     monkeypatch.setattr(replay,"load",lambda root,asset:df if asset=="XAU" else None)
     for w,n,hours in [(8,4,17),(24,6,1)]:
         replay.run(tmp_path,tmp_path,"compare",w)
         summary=pd.read_csv(tmp_path/"summary.csv")
         assert len(summary)==n and (summary.hours==hours).all()
-        assert (summary.coverage==1).all() and (summary["rank"]==1).all()
+        assert (summary.coverage==1).all() and summary["rank"].isna().all()
+
+
+def test_72h_joins_after_first_full_hour():
+    t=np.arange(73*H)
+    df=pd.DataFrame(dict(a_bid=99.,a_ask=101.,b_bid=98.,b_ask=100.,
+                         a_mid=100.,b_mid=99.,spread=np.sin(t),valid=True))
+    rows=compare(df,"KORU",73*H)
+    assert {(r["model"],r["window"]) for r in rows}=={
+        (m,w) for m in "AB" for w in (3,8,24,72)}
+    assert {r["start_utc"] for r in rows}=={"1970-01-04T00:00:00+00:00"}
+    assert all(r["hours"]==1 for r in rows)
+    assert all(r["batches"]==0 for r in rows if r["model"]=="B")
+    assert all(r["batches"]>0 for r in rows if r["model"]=="A")

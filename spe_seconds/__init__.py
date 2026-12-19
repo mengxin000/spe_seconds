@@ -6,13 +6,36 @@ from .state import read_json
 
 def main(args):
     root=args.data
-    if args.watch and args.action not in ("compare","quantiles"):
-        raise ValueError("--watch 只用于 compare 或 quantiles")
+    if args.watch and args.action not in ("compare","quantiles","strategy_compare"):
+        raise ValueError("--watch 只用于 compare、quantiles 或 strategy_compare")
+    if args.action!="strategy_compare" and (getattr(args,"depth_ratio",None) is not None or getattr(args,"tp",None)):
+        raise ValueError("--depth-ratio 和 --tp 仅用于 strategy_compare")
     if args.action=="collect":
         from .collector import collect
         if args.seconds is not None and args.seconds<=0:
             raise ValueError("采样参数必须为正")
         collect(root,args.seconds)
+    elif args.action=="strategy_compare":
+        from functools import partial
+        from math import isfinite
+        from . import strategy_compare,quantiles
+        options={}
+        if args.depth_ratio is not None:
+            if not 0<args.depth_ratio<=1:
+                raise ValueError("--depth-ratio 必须在 (0,1] 内")
+            options["depth_ratio"]=args.depth_ratio
+        if args.tp:
+            widths={}
+            for asset,width in args.tp:
+                if asset not in strategy_compare.PAIRS or not isfinite(float(width)) or float(width)<=0:
+                    raise ValueError("--tp 需要有效标的和正数宽度")
+                widths[asset]=float(width)
+            options["widths"]=widths
+        runner=partial(strategy_compare.run,**options)
+        if args.watch:
+            quantiles.watch(root,args.results,runner)
+        else:
+            runner(root,args.results)
     elif args.action=="quantiles":
         from . import quantiles
         (quantiles.watch if args.watch else quantiles.run)(root,args.results)

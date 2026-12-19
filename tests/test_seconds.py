@@ -68,10 +68,10 @@ def test_gold_inventory_and_static():
 
 def test_resting_limit_then_hyper_taker():
     book=Account("UNITREE","B")
-    book.step(100.,98.,20.,-1.,1.,0,99.,101.,97.,99.)
-    book.step(100.,98.,20.,-1.,1.,1,99.,101.,97.,99.)
+    book.step(100.,98.,20.,-1.,1.,0,99.,101.,97.,99.,1,1,1,1)
+    book.step(100.,98.,20.,-1.,1.,1,99.,101.,97.,99.,1,1,1,1)
     assert book.count==0
-    book.step(102.,103.,-10.,-1.,1.,2,101.,103.,102.,104.)
+    book.step(102.,103.,-10.,-1.,1.,2,101.,103.,102.,104.,1,1,1,1)
     assert book.count==1 and book.q==pytest.approx(100/101)
     assert book.gross==pytest.approx(-2*100/101)
     assert book.fees==pytest.approx(.01)
@@ -80,14 +80,14 @@ def test_resting_limit_then_hyper_taker():
 def test_buy_cancel_gap_and_bid_hedge():
     book=Account("UNITREE","B")
     def tick(t,s=0):
-        book.step(100.,101.,s,-1.,1.,t,99.,101.,100.,102.)
+        book.step(100.,101.,s,-1.,1.,t,99.,101.,100.,102.,1,1,1,1)
     tick(0,-10)
     tick(1)
     assert book.pending is None
     tick(2,-10)
-    book.step(98.,101.,-10.,-1.,1.,4,97.,99.,100.,102.)
+    book.step(98.,101.,-10.,-1.,1.,4,97.,99.,100.,102.,1,1,1,1)
     assert book.count==0
-    book.step(96.,101.,-10.,-1.,1.,5,95.,97.,100.,102.)
+    book.step(96.,101.,-10.,-1.,1.,5,95.,97.,100.,102.,1,1,1,1)
     assert book.q==-1 and book.gross==-2
 
 
@@ -98,11 +98,11 @@ def test_no_lookahead_and_shared_start():
     df.loc[24*H:,"spread"]=20
     assert bands(df,24*H,3)==before
     assert not compare(df,"UNITREE",4*H-1)
-    assert len(compare(df,"UNITREE",4*H))==2
+    assert len(compare(df,"UNITREE",4*H))==1
     pair=compare(df,"UNITREE",24*H)
-    assert len(pair)==16*4 and {r["window"] for r in pair}=={3,8}
+    assert len(pair)==16*2 and {r["window"] for r in pair}=={3,8}
     rows=compare(df,"UNITREE",25*H)
-    assert len(rows)==6 and all(r["valid_seconds"]==3600 for r in rows)
+    assert len(rows)==3 and all(r["valid_seconds"]==3600 for r in rows)
     assert all(r["p95"]<1 for r in rows)
     assert compare(df,"UNITREE",25*H,8)[:len(pair)]==pair
 
@@ -111,13 +111,13 @@ def test_server_partial_hour_and_gap():
     t=np.arange(38*60+1,16*H+40*60+20)
     df=pd.DataFrame(dict(a_bid=99.,a_ask=101.,b_bid=98.,b_ask=100.,a_mid=100.,b_mid=99.,spread=np.zeros(len(t)),valid=True),index=t)
     rows=compare(df,"XAU",17*H)
-    assert len(rows)==7*4
+    assert len(rows)==7*2
     assert {r["window"] for r in rows}=={3,8}
     assert rows[0]["start_utc"]=="1970-01-01T09:00:00+00:00"
     assert rows[-1]["end_utc"]=="1970-01-01T16:00:00+00:00"
     df.loc[10*H:11*H-1,"valid"]=False
     rows=compare(df,"XAU",17*H)
-    assert len(rows)==4 and all(r["window"]==3 for r in rows)
+    assert len(rows)==2 and all(r["window"]==3 for r in rows)
 
 
 def test_auto_report_and_preserved_pair(tmp_path,monkeypatch):
@@ -125,7 +125,7 @@ def test_auto_report_and_preserved_pair(tmp_path,monkeypatch):
     t=np.arange(25*H)
     df=pd.DataFrame(dict(a_bid=99.,a_ask=101.,b_bid=98.,b_ask=100.,a_mid=100.,b_mid=99.,spread=np.zeros(len(t)),valid=True))
     monkeypatch.setattr(replay,"load",lambda root,asset:df if asset=="XAU" else None)
-    for w,n,hours in [(8,4,17),(24,6,1)]:
+    for w,n,hours in [(8,2,17),(24,3,1)]:
         replay.run(tmp_path,tmp_path,"compare",w)
         summary=pd.read_csv(tmp_path/"summary.csv")
         assert len(summary)==n and (summary.hours==hours).all()
@@ -138,8 +138,7 @@ def test_72h_joins_after_first_full_hour():
                          a_mid=100.,b_mid=99.,spread=np.sin(t),valid=True))
     rows=compare(df,"KORU",73*H)
     assert {(r["model"],r["window"]) for r in rows}=={
-        (m,w) for m in "AB" for w in (3,8,24,72)}
+        ("B",window) for window in (3,8,24,72)}
     assert {r["start_utc"] for r in rows}=={"1970-01-04T00:00:00+00:00"}
     assert all(r["hours"]==1 for r in rows)
     assert all(r["batches"]==0 for r in rows if r["model"]=="B")
-    assert all(r["batches"]>0 for r in rows if r["model"]=="A")

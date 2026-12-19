@@ -1,5 +1,6 @@
 """Hourly walk-forward Maker/Taker and Mid proxies, one matched batch per valid second."""
 import time
+from math import isfinite
 from datetime import datetime, UTC
 import numpy as np
 import pandas as pd
@@ -10,6 +11,9 @@ from .state import atomic_path
 H=3600
 WINDOWS=(3,8,24,72)
 BBO=["a_bid","a_ask","b_bid","b_ask"]
+DEPTH=[name+"_qty" for name in BBO]
+DEPTH_RATIO=1.0
+FEE_A=.0001
 CAP=10000.
 CLIP=100.
 
@@ -22,7 +26,7 @@ def load(root,asset):
         part=pd.read_parquet(p)
         if "policy" not in part or part.policy.isna().any():
             part=recalc(part)
-        return part[["ts_ms","a_mid","b_mid","spread","valid",*BBO]]
+        return part[["ts_ms","a_mid","b_mid","spread","valid",*BBO,*DEPTH]]
     df=pd.concat([read(p) for p in files])
     df=df.sort_values("ts_ms")
     df.index=(df.ts_ms//1000).astype("int64")
@@ -43,8 +47,18 @@ def bands(df,end,hours):
     return float(lo),float(hi),len(values)/(hours*H)
 
 
+def quotes_for_replay(frame):
+    fields=["a_mid","b_mid","spread",*BBO]
+    quotes=frame.loc[frame.valid].reindex(columns=[*fields,*DEPTH]).dropna(subset=fields)
+    quotes[DEPTH]=quotes[DEPTH].fillna(0.)
+    return quotes
+
+
 class Account:
-    def __init__(self,asset,model='A'):
+    def __init__(self,asset,model='A',depth_ratio=DEPTH_RATIO):
+        if not 0<depth_ratio<=1:
+            raise ValueError("depth_ratio 必须在 (0,1] 内")
+        self.depth_ratio=depth_ratio
         self.model=model
         self.pending=None
         self.gold=asset=="XAU"
@@ -52,8 +66,19 @@ class Account:
         self.q=self.initial=None
         self.gross=self.fees=self.peak=self.dd=self.static=0.
         self.count=self.blocked=self.held=0
+        self.avg_s=0.
+        self.fee_width=2000.*(FEE_A+self.fee_b)
+        self.reductions=self.below_fee=0
 
-    def step(self,a,b,s,lo,hi,ts=None,ab=None,aa=None,bb=None,ba=None):
+    @property
+    def q_dev(self):
+        return self.q-self.initial if self.gold else self.q
+
+    def signal(self,spread,lo,hi,mid_a,mid_b):
+        return (0 if hi<=lo else 1 if spread>=hi else -1 if spread<=lo else 0),False
+
+    def step(self,a,b,s,lo,hi,ts=None,ab=None,aa=None,bb=None,ba=None,
+             a_bid_qty=0.,a_ask_qty=0.,b_bid_qty=0.,b_ask_qty=0.):
         # q > 0 means short Binance, long Hyper. Identical underlying quantities.
         if self.q is None:
             self.q=self.initial=CAP*.5/b if self.gold else 0.
@@ -61,48 +86,80 @@ class Account:
         self.gross+=self.q*((b-a)-self.last)
         self.last=b-a
         self.static=self.initial*(self.last-self.start)
-        sign=0 if hi<=lo else 1 if s>=hi else -1 if s<=lo else 0
+        sign,close_only=self.signal(s,lo,hi,a,b)
         if self.model=="B":
             if self.pending:
-                prev,direction,limit,qty=self.pending
+                prev,direction,limit,qty,was_close=self.pending
                 self.pending=None
                 if ts==prev+1:
                     # A resting order can be hit before we can cancel at this snapshot.
                     if (ab>=limit if direction>0 else aa<=limit):
-                        self.fill(direction,qty,limit,ba if direction>0 else bb,a,b)
+                        hedge=ba if direction>0 else bb
+                        depth=b_ask_qty if direction>0 else b_bid_qty
+                        qty=self.constrain(direction,qty,limit,hedge,was_close,depth)
+                        if qty:
+                            self.fill(direction,qty,limit,hedge,a,b)
                         sign=0
                     elif sign==direction:
-                        self.pending=(ts,direction,limit,qty)
-                        sign=0
+                        close_only=was_close or close_only
+                        behind=limit>aa if direction>0 else limit<ab
+                        if not behind:
+                            if close_only:
+                                qty=min(qty,abs(self.q_dev))
+                            if qty>1e-12:
+                                self.pending=(ts,direction,limit,qty,close_only)
+                            sign=0
             if sign:
                 limit=aa if sign>0 else ab
-                qty=self.size(sign,limit,ba if sign>0 else bb)
+                qty=self.size(sign,limit,ba if sign>0 else bb,close_only,
+                              b_ask_qty if sign>0 else b_bid_qty)
                 if qty:
-                    self.pending=(ts,sign,limit,qty)
+                    self.pending=(ts,sign,limit,qty,close_only)
         elif sign:
-            self.fill(sign,self.size(sign,a,b),a,b,a,b)
+            self.fill(sign,self.size(sign,a,b,close_only),a,b,a,b)
         self.held+=int(abs(self.q)>1e-10)
         net=self.gross-self.fees
         self.peak=max(self.peak,net)
         self.dd=max(self.dd,self.peak-net)
 
-    def size(self,sign,a,b):
-        price=max(a,b)
-        qty=CLIP/price
+    def size(self,sign,a,b,close_only=False,depth=None):
+        return self.constrain(sign,CLIP/max(a,b),a,b,close_only,depth)
+
+    def constrain(self,sign,qty,price_a,price_b,close_only,depth):
+        if depth is not None:
+            if not isfinite(depth) or depth<=0:
+                return 0.
+            qty=min(qty,depth*self.depth_ratio)
+        if close_only:
+            if self.q_dev*sign>=-1e-10:
+                return 0.
+            qty=min(qty,abs(self.q_dev))
         if self.gold and sign<0:
             qty=min(qty,self.q)
-        if self.q*sign>=0 and (abs(self.q)+qty)*price>CAP+1e-8:
+        if self.q*sign>=0 and (abs(self.q)+qty)*max(price_a,price_b)>CAP+1e-8:
             self.blocked+=1
             return 0.
         return qty if qty>1e-12 else 0.
 
     def fill(self,sign,qty,fill_a,fill_b,mid_a,mid_b):
-        if not qty:
+        if not isfinite(qty) or qty<=1e-12:
             return
+        previous=self.q_dev
+        fill_s=1000.*(1.-fill_b/fill_a)
+        if sign*previous < -1e-10:
+            width=sign*(fill_s-self.avg_s)
+            self.reductions+=1
+            self.below_fee+=int(width<self.fee_width-1e-10)
         # Mark the newly filled position to the same mids used for existing inventory.
         self.gross+=sign*qty*((mid_b-mid_a)-(fill_b-fill_a))
         self.q+=sign*qty
-        self.fees+=qty*(fill_a*.0001+fill_b*self.fee_b)
+        if abs(self.q_dev)<=1e-10:
+            self.avg_s=0.
+        elif abs(previous)<=1e-10 or previous*self.q_dev<0:
+            self.avg_s=fill_s
+        elif previous*sign>0:
+            self.avg_s=(abs(previous)*self.avg_s+qty*fill_s)/(abs(previous)+qty)
+        self.fees+=qty*(fill_a*FEE_A+fill_b*self.fee_b)
         self.count+=1
 
     def result(self):
@@ -127,19 +184,19 @@ def compare(df,asset,end,max_window=72):
     if not windows:
         return []
     start=first+max(windows)*H
-    accounts={(w,f):Account(asset,f) for w in windows for f in ("B","A")}
+    accounts={(window,"B"):Account(asset,"B") for window in windows}
     rows=[]
     for hour in range(start,end,H):
         levels={w:bands(df,hour,w) for w in windows}
         part=df.iloc[df.index.searchsorted(hour):df.index.searchsorted(hour+H)]
-        quotes=part.loc[part.valid,["a_mid","b_mid","spread",*BBO]].dropna()
+        quotes=quotes_for_replay(part)
         prices=list(quotes.itertuples(index=True,name=None))
         if not len(prices) or not all(levels.values()):
             raise ValueError(f"{asset} 无法形成共同回测区间")
         for (w,f),book in accounts.items():
             lo,hi,coverage=levels[w]
-            for ts,a,b,s,ab,aa,bb,ba in prices:
-                book.step(a,b,s,lo,hi,ts,ab,aa,bb,ba)
+            for tick in prices:
+                book.step(*tick[1:4],lo,hi,tick[0],*tick[4:])
             rows.append(dict(asset=asset,hour_utc=datetime.fromtimestamp(hour,UTC).isoformat(),
                              start_utc=datetime.fromtimestamp(start,UTC).isoformat(),
                              end_utc=datetime.fromtimestamp(hour+H,UTC).isoformat(),

@@ -6,8 +6,10 @@ from .state import read_json
 
 def main(args):
     root=args.data
-    if args.watch and args.action not in ("compare","quantiles","strategy_compare"):
-        raise ValueError("--watch 只用于 compare、quantiles 或 strategy_compare")
+    if args.watch and args.action not in ("compare","quantiles","strategy_compare","grid"):
+        raise ValueError("--watch 只用于回测命令")
+    if getattr(args,"config",None) and args.action!="grid":
+        raise ValueError("--config 仅用于 grid")
     if args.action!="strategy_compare" and (getattr(args,"depth_ratio",None) is not None or getattr(args,"tp",None)):
         raise ValueError("--depth-ratio 和 --tp 仅用于 strategy_compare")
     if args.action=="collect":
@@ -15,6 +17,14 @@ def main(args):
         if args.seconds is not None and args.seconds<=0:
             raise ValueError("采样参数必须为正")
         collect(root,args.seconds)
+    elif args.action=="grid":
+        from functools import partial
+        from . import grid,quantiles
+        runner=partial(grid.run,config=args.config or Path("grid.toml"))
+        if args.watch:
+            quantiles.watch(root,args.results,runner)
+        else:
+            runner(root,args.results)
     elif args.action=="strategy_compare":
         from functools import partial
         from math import isfinite

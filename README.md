@@ -39,6 +39,22 @@ uv run --locked python -m spe_seconds stop
 
 筛选器原值 spread = 1000 × (1 − B_mid / A_mid)，单位为千分点。spread_bps = 10 × spread。P95 卖 A 买 B，P5 买 A 卖 B。params 显示最后已落盘整点之前的历史阈值。报价无效和缺失秒不参与分位数或成交，不压缩真实时间。形成期内任一整小时无有效数据时暂不出参数。
 
+## 固定间距双边网格
+
+在根目录运行 `uv run --locked python -m spe_seconds grid`。默认读取 `grid.toml`，全局 `gap_permille = 2.0` 表示上下轨总间距 20 bps，已包含手续费空间。单个标的可在对应小节覆盖该值。每次启动或 `--watch` 每日回放前重新读取，修改会应用于整段历史。需要保留旧参数的结果时，用 `--results` 区分目录。
+
+```bash
+cp grid.toml my-grid.toml
+nano my-grid.toml
+uv run --locked python -m spe_seconds grid --config my-grid.toml --results results/custom
+```
+
+只跑三标的各十档。每天北京时间 09:30 用此前最多 72 小时的 P50 为初始中心，限制在 [下界+半间距, 上界−半间距]。归一化持仓从零到正满仓时中心线性移至最高可用中心，负方向移至最低可用中心。外侧宽度不大于间距时只按 P50 两侧半间距向初始币数减仓。跨日撤单，库存与权益保留。
+
+每秒同时报价。Binance 卖单按 Hyper 卖一 / (1−上轨/1000) 向上取整，买单按 Hyper 买一 / (1−下轨/1000) 向下取整。若报价将直接成交，改挂 Binance 同侧一档。价格步长取自本地样本常见最小盘口间隔，可手工修正。仅相邻下一秒能扫到旧报价，按旧限价与当秒 Hyper 对手价成交，检查两次 Hyper 深度，然后按最新仓位重报。缺秒撤单。固定间距只约束目标价差，成交不保证覆盖成本。
+
+默认输出 `results/grid/daily.csv` 和 `results/grid/summary.csv`。low/high 是外侧分位，initial_low/high 是零偏仓基础线，end_low/high 是期末目标线，单位均为 ‰。gate_pass 标记能否新增仓位。无成交不排名。P5 对照也可能无成交。旧版横评命令独立保留，不参与 grid。
+
 ## 五版本横评
 
 ```bash

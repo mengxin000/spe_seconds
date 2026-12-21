@@ -95,12 +95,16 @@ def exposure(times,usage,spot=None):
                 day_full_seconds=int(full.sum()),day_longest_heavy_seconds=longest)
 
 
-def simulate(df,asset,end,strategies=("S1_band",),*,depth_ratio=DEPTH_RATIO,widths=None,models=("B",)):
+def simulate(df,asset,end,strategies=("S1_band",),*,depth_ratio=DEPTH_RATIO,widths=None,models=("B",),
+             grid_factory=None):
     end=min(int(end),int(df.index[-1])+1)
     first=(int(df.index[0])-RESET)//DAY*DAY+RESET+DAY
     quotes=quotes_for_replay(df)
-    books={(level,model,strategy):InventoryAccount(asset,model,strategy,depth_ratio,widths=widths)
-           for level in range(1,11) for model in models for strategy in strategies}
+    if grid_factory:
+        books={(level,"B","grid"):grid_factory() for level in range(1,11)}
+    else:
+        books={(level,model,strategy):InventoryAccount(asset,model,strategy,depth_ratio,widths=widths)
+               for level in range(1,11) for model in models for strategy in strategies}
     rows=[]
     for start in range(first,end,DAY):
         stop=min(start+DAY,end)
@@ -122,6 +126,8 @@ def simulate(df,asset,end,strategies=("S1_band",),*,depth_ratio=DEPTH_RATIO,widt
             # Replace old unfilled orders, never reset inventory or its cost.
             book.pending=None
             book.mid_q=float(quantiles[-1])
+            if grid_factory:
+                book.configure(lo,hi)
             prior=book.result()
             reductions,below_fee=book.reductions,book.below_fee
             equity[0]=prior["net"]
@@ -137,6 +143,11 @@ def simulate(df,asset,end,strategies=("S1_band",),*,depth_ratio=DEPTH_RATIO,widt
                 metrics["day_"+field]=state[field]-prior[field]
             metrics["day_drawdown"]=float((np.maximum.accumulate(equity)-equity).max())
             offset=book.shift(book.position(a,b),hi-lo) if strategy=="S1_band" else 0.
+            if grid_factory:
+                offset=book.center-book.base
+                metrics.update(initial_low=book.base-book.half,initial_high=book.base+book.half,
+                               end_low=book.center-book.half,end_high=book.center+book.half,
+                               tick_size=book.tick)
             rows.append(dict(asset=asset,model=model,n=n,band=f"P{n}/P{100-n}",strategy=strategy,
                 mid_q=book.mid_q,target=book.target,depth_ratio=depth_ratio,gate_pass=book.gate(hi-lo),
                 reductions=book.reductions,below_fee=book.below_fee,day_reductions=book.reductions-reductions,

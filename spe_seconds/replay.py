@@ -77,8 +77,7 @@ class Account:
     def signal(self,spread,lo,hi,mid_a,mid_b):
         return (0 if hi<=lo else 1 if spread>=hi else -1 if spread<=lo else 0),False
 
-    def step(self,a,b,s,lo,hi,ts=None,ab=None,aa=None,bb=None,ba=None,
-             a_bid_qty=0.,a_ask_qty=0.,b_bid_qty=0.,b_ask_qty=0.):
+    def mark(self,a,b):
         # q > 0 means short Binance, long Hyper. Identical underlying quantities.
         if self.q is None:
             self.q=self.initial=CAP*.5/b if self.gold else 0.
@@ -86,6 +85,10 @@ class Account:
         self.gross+=self.q*((b-a)-self.last)
         self.last=b-a
         self.static=self.initial*(self.last-self.start)
+
+    def step(self,a,b,s,lo,hi,ts=None,ab=None,aa=None,bb=None,ba=None,
+             a_bid_qty=0.,a_ask_qty=0.,b_bid_qty=0.,b_ask_qty=0.):
+        self.mark(a,b)
         sign,close_only=self.signal(s,lo,hi,a,b)
         if self.model=="B":
             if self.pending:
@@ -117,6 +120,9 @@ class Account:
                     self.pending=(ts,sign,limit,qty,close_only)
         elif sign:
             self.fill(sign,self.size(sign,a,b,close_only),a,b,a,b)
+        self.record_equity()
+
+    def record_equity(self):
         self.held+=int(abs(self.q)>1e-10)
         net=self.gross-self.fees
         self.peak=max(self.peak,net)

@@ -1,17 +1,17 @@
-# 上下轨总间距，单位 ‰。2.0 = 20 bps，已含手续费空间。
-gap_permille = 2.0
+# 总间距 = 双腿往返手续费 + 目标利润（bps）。改用固定千二时将下一行替换为 gap_permille = 2.0
+profit_bps = 5.0
 depth_ratio = 1.0
 
-# 单独调整某标的时，去掉对应 gap_permille 行开头的 #。
+# 单独调整某标的时，去掉对应 profit_bps 行开头的 #。
 # tick_size 为 Binance 挂单价格步长，按本地历史盘口设置。
 [XAU]
 tick_size = 0.01
-# gap_permille = 2.0
+# profit_bps = 5.0
 
 [UNITREE]
 tick_size = 0.01
-# gap_permille = 2.0
+# profit_bps = 5.0
 
 [KORU]
 tick_size = 0.001
-# gap_permille = 2.0
+# profit_bps = 5.0

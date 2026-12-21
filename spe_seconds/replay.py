@@ -18,6 +18,14 @@ CAP=10000.
 CLIP=100.
 
 
+def hyper_fee(asset):
+    return .0007 if asset=="XAU" else 0.
+
+
+def round_trip_permille(asset):
+    return 2000.*(FEE_A+hyper_fee(asset))
+
+
 def load(root,asset):
     files=sorted((root/asset).glob("*/*.parquet"))
     if not files:
@@ -62,12 +70,12 @@ class Account:
         self.model=model
         self.pending=None
         self.gold=asset=="XAU"
-        self.fee_b=.0007 if self.gold else 0.
+        self.fee_b=hyper_fee(asset)
         self.q=self.initial=None
         self.gross=self.fees=self.peak=self.dd=self.static=0.
         self.count=self.blocked=self.held=0
         self.avg_s=0.
-        self.fee_width=2000.*(FEE_A+self.fee_b)
+        self.fee_width=round_trip_permille(asset)
         self.reductions=self.below_fee=0
 
     @property

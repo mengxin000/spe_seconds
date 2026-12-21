@@ -76,3 +76,20 @@ def test_config_per_asset(tmp_path):
     path.write_text(path.read_text().replace("1.1","-1"))
     with pytest.raises(ValueError):
         read_config(path)
+
+
+def test_profit_bps_and_overrides(tmp_path):
+    path=tmp_path/"grid.toml"
+    config="profit_bps=5\n[XAU]\ntick_size=0.01\n[UNITREE]\ntick_size=0.01\n[KORU]\ntick_size=0.001\n"
+    path.write_text(config)
+    options=read_config(path)
+    assert options["XAU"]["gap"]==pytest.approx(2.1)
+    assert options["UNITREE"]["gap"]==options["KORU"]["gap"]==pytest.approx(.7)
+    path.write_text(config+"profit_bps=8\n")
+    assert read_config(path)["KORU"]["gap"]==pytest.approx(1.)
+    path.write_text(config+"gap_permille=2\n")
+    assert read_config(path)["KORU"]["gap"]==2
+    for invalid in ("profit_bps=-1","profit_bps=nan","profit_bps=5\ngap_permille=2"):
+        path.write_text(config+invalid)
+        with pytest.raises(ValueError):
+            read_config(path)

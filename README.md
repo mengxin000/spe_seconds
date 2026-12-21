@@ -41,7 +41,7 @@ uv run --locked python -m spe_seconds stop
 
 ## 固定间距双边网格
 
-在根目录运行 `uv run --locked python -m spe_seconds grid`。默认读取 `grid.toml`，全局 `gap_permille = 2.0` 表示上下轨总间距 20 bps，已包含手续费空间。单个标的可在对应小节覆盖该值。每次启动或 `--watch` 每日回放前重新读取，修改会应用于整段历史。需要保留旧参数的结果时，用 `--results` 区分目录。
+在根目录运行 `uv run --locked python -m spe_seconds grid`。默认读取 `grid.toml`，`profit_bps = 5.0` 在双腿往返费率上增加 5 bps 目标利润。KORU 和 UNITREE 间距 0.7‰，XAU 为 2.1‰。改用固定千二时将该行替换为 `gap_permille = 2.0`。单标的小节可覆盖全局设置，同一小节两项互斥。每次启动或 `--watch` 每日回放前重新读取，修改会应用于整段历史。需要保留旧参数的结果时，用 `--results` 区分目录。
 
 ```bash
 cp grid.toml my-grid.toml

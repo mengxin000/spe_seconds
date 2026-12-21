@@ -8,25 +8,38 @@ import tomllib
 import pandas as pd
 
 from .quantiles import simulate, tables
-from .replay import Account, CAP, PAIRS, load
+from .replay import Account, CAP, PAIRS, load, round_trip_permille
 from .state import atomic_path
+
+
+def gap_setting(settings,scope):
+    if "profit_bps" in settings and "gap_permille" in settings:
+        raise ValueError(f"{scope} 的 profit_bps 和 gap_permille 只能选一个")
+    for name,limit in (("profit_bps",10000),("gap_permille",1000)):
+        if name in settings:
+            value=settings[name]
+            if type(value) not in (float,int) or not 0<value<limit:
+                raise ValueError(f"{scope} 的 {name} 必须在 (0, {limit}) 内")
+            return name,value
 
 
 def read_config(path):
     with path.open("rb") as stream:
         settings=tomllib.load(stream)
-    unknown=set(settings)-{"gap_permille","depth_ratio",*PAIRS}
+    unknown=set(settings)-{"profit_bps","gap_permille","depth_ratio",*PAIRS}
     if unknown:
         raise ValueError(f"未知配置项 {sorted(unknown)}")
     ratio=settings.get("depth_ratio",1.)
     if type(ratio) not in (float,int) or not 0<ratio<=1:
         raise ValueError("depth_ratio 应在 (0, 1] 内")
+    default=gap_setting(settings,"全局") or ("profit_bps",5.)
     options={}
     for asset in PAIRS:
         local=settings.get(asset,{})
-        if not isinstance(local,dict) or set(local)-{"tick_size","gap_permille"}:
-            raise ValueError(f"{asset} 仅支持 tick_size 和 gap_permille")
-        gap=local.get("gap_permille",settings.get("gap_permille"))
+        if not isinstance(local,dict) or set(local)-{"tick_size","gap_permille","profit_bps"}:
+            raise ValueError(f"{asset} 仅支持 tick_size、profit_bps 和 gap_permille")
+        mode,value=gap_setting(local,asset) or default
+        gap=round_trip_permille(asset)+value/10 if mode=="profit_bps" else value
         tick=local.get("tick_size")
         if type(gap) not in (float,int) or not 0<gap<1000:
             raise ValueError(f"{asset} 的 gap_permille 应在 (0, 1000) 内")
@@ -90,7 +103,9 @@ def run(root,results,config=Path("grid.toml")):
     end=int(time.time())
     rows=[]
     for asset,params in options.items():
-        print(f"{asset}  回放十档  固定间距 {params['gap']}‰",flush=True)
+        fee=round_trip_permille(asset)
+        print(f"{asset}  回放十档  往返费 {fee*10:g} + 目标 {10*(params['gap']-fee):g} bps"
+              f"  总间距 {params['gap']:g}‰",flush=True)
         frame=load(root,asset)
         if frame is not None and not frame.empty:
             factory=partial(GridAccount,asset,**params)
@@ -101,13 +116,17 @@ def run(root,results,config=Path("grid.toml")):
     daily,summary=tables(rows)
     summary["days"]=summary.gate_pass_count.astype(str)+"/"+summary.total_days.astype(str)
     for name,frame in (("daily",daily),("summary",summary)):
+        frame["band_width"]=frame.high-frame.low
+        frame["fee_bps"]=frame.asset.map(round_trip_permille)*10
+        frame["profit_bps"]=frame.target*10-frame.fee_bps
         with atomic_path(results/"grid"/(name+".csv")) as tmp:
             frame.to_csv(tmp,index=False,encoding="utf-8-sig")
-    table=summary[["asset","band","target","initial_low","initial_high","incremental",
+    table=summary[["asset","band","low","high","band_width","target","incremental",
                    "vs_p5","drawdown","batches","heavy_pct","days","coverage","rank"]].copy()
-    table.loc[~summary.gate_pass,["initial_low","initial_high"]]=float("nan")
-    table.columns=["标的","分位","间距‰","初始下‰","初始上‰","增量U","比P5多U","回撤U","批次","重仓%","准入天","覆盖","排名"]
-    print("最新日基础线与累计回测（含未结束日），— 表示当日只减仓或无成交排名")
+    table.columns=["标的","分位","下分位‰","上分位‰","宽度‰","间距‰","增量U","比P5多U","回撤U","批次","重仓%","准入天","覆盖","排名"]
+    print("最新日分位区间与累计回测（含未结束日），宽度大于间距才允许加仓")
     with pd.option_context("display.unicode.east_asian_width",True):
         print(table.to_string(index=False,na_rep="—",float_format="{:.2f}".format,
-                              formatters={"覆盖":"{:.1%}".format,"排名":"{:.0f}".format}))
+                              formatters={"覆盖":"{:.1%}".format,"排名":"{:.0f}".format,
+                                          "下分位‰":"{:.3f}".format,"上分位‰":"{:.3f}".format,
+                                          "宽度‰":"{:.3f}".format}))
